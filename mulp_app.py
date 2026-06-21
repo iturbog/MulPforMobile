@@ -56,7 +56,9 @@ TRANSLATIONS = {
         'lock_label': 'ロック',
         'total_pixels_title': '全プロジェクター投射領域 ピクセル数',
         'total_pixels_gross': '合計 (重複込み)',
-        'total_pixels_net': '実効 (重複除く)'
+        'total_pixels_net': '実効 (重複除く)',
+        'effective_px_title': '有効ピクセルサイズ (目標スクリーン内)',
+        'effective_px_overlap': '重なり',
     },
     'en': {
         'title': 'MulP - Multi-Projection Design Assistant',
@@ -109,7 +111,9 @@ TRANSLATIONS = {
         'lock_label': 'Lock',
         'total_pixels_title': 'Total Projection Pixels',
         'total_pixels_gross': 'Gross (incl. overlap)',
-        'total_pixels_net': 'Net (excl. overlap)'
+        'total_pixels_net': 'Net (excl. overlap)',
+        'effective_px_title': 'Effective Pixel Size (within target screen)',
+        'effective_px_overlap': 'Overlap',
     },
     'zh': {
         'title': 'MulP - 多投影设计辅助工具',
@@ -162,7 +166,9 @@ TRANSLATIONS = {
         'lock_label': '锁定',
         'total_pixels_title': '全部投影区域像素数',
         'total_pixels_gross': '合计（含重叠）',
-        'total_pixels_net': '有效（除重叠）'
+        'total_pixels_net': '有效（除重叠）',
+        'effective_px_title': '有效像素大小（目标屏幕内）',
+        'effective_px_overlap': '重叠',
     },
     'ko': {
         'title': 'MulP - 멀티 프로젝션 설계 지원 도구',
@@ -215,7 +221,9 @@ TRANSLATIONS = {
         'lock_label': '잠금',
         'total_pixels_title': '전체 프로젝터 투사 영역 픽셀 수',
         'total_pixels_gross': '합계 (중복 포함)',
-        'total_pixels_net': '실효 (중복 제외)'
+        'total_pixels_net': '실효 (중복 제외)',
+        'effective_px_title': '유효 픽셀 크기 (스크린 내)',
+        'effective_px_overlap': '겹침',
     }
 }
 
@@ -574,12 +582,15 @@ class MulPApp(tk.Tk):
                                              font=self.label_font, bd=0, highlightthickness=0, command=lambda: self.calculate_forward())
         self.lock_p_y_check.pack(side="right", padx=5)
         
-        # Actual Covered Area Display (Label read-only)
-        self.covered_lbl = tk.Label(card3, text="", bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w")
-        self.covered_lbl.pack(fill="x", padx=15, pady=(5, 2))
-        
         # Apply/Recalculate Button
-        self.apply_btn = ModernButton(card3, 'recalculate', self.calculate_backward, TRANSLATIONS, self.current_lang)
+        # When D and L are both locked, the projector size is determined by D/L,
+        # so we use calculate_forward.  Otherwise use calculate_backward (user edited outputs).
+        def on_apply():
+            if self.lock_D_var.get() and self.lock_L_var.get():
+                self.calculate_forward()
+            else:
+                self.calculate_backward()
+        self.apply_btn = ModernButton(card3, 'recalculate', on_apply, TRANSLATIONS, self.current_lang)
         self.apply_btn.pack(fill="x", padx=15, pady=(10, 15))
         self.translate_buttons.append(self.apply_btn)
 
@@ -825,6 +836,13 @@ class MulPApp(tk.Tk):
         else:
             if lock_D and lock_L:
                 w = D / L
+                # N_x / N_y may still be None (auto mode) → estimate from w
+                if N_x is None or N_y is None:
+                    N_y_calc = 1 if N_y is None else N_y
+                    h_tmp = w / r
+                    N_x_calc = max(1, math.ceil(1 + (W_target / w - 1) / (1 - p_target_x)))
+                    N_x = N_x_calc
+                    N_y = N_y_calc
             else:
                 # Calculate counts N_x and N_y first if not specified (e.g. forward calculation)
                 if N_x is None or N_y is None:
@@ -846,12 +864,14 @@ class MulPApp(tk.Tk):
                     w = w_H
                     
         h = w / r
+
         
-        # 2. Adjust overlaps p_x and p_y
+        # 2. Adjust overlaps p_x and p_y  (standard 5%-45% rule always applies)
+        both_locked = lock_D and lock_L  # used in step 4
+        
         if lock_p_x:
             p_x = p_target_x
         else:
-            # Adjust overlaps within [0.05, 0.45] to fit W_target and H_target
             if N_x > 1:
                 p_limit_x = 1 - (W_target / w - 1) / (N_x - 1)
                 p_x = max(0.05, min(0.45, p_limit_x))
@@ -871,28 +891,30 @@ class MulPApp(tk.Tk):
         W_covered = w * (1 + (N_x - 1) * (1 - p_x))
         H_covered = h * (1 + (N_y - 1) * (1 - p_y))
         
-        # 4. Check coverage constraint based on fit_mode
+        # 4. Coverage check
+        #    When D and L are both locked, w is hardware-fixed → coverage mismatch
+        #    (too small OR too large) is intentional; show it visually, don't error.
         TOLERANCE = 0.01
-        check_w = fit_mode in ('Cover', 'Fit Width')
-        check_h = fit_mode in ('Cover', 'Fit Height')
-        if check_w and W_covered < W_target - TOLERANCE:
-            raise ValueError("Target screen width is not covered.")
-        if check_h and H_covered < H_target - TOLERANCE:
-            raise ValueError("Target screen height is not covered.")
+        if not both_locked:
+            check_w = fit_mode in ('Cover', 'Fit Width')
+            check_h = fit_mode in ('Cover', 'Fit Height')
+            if check_w and W_covered < W_target - TOLERANCE:
+                raise ValueError("Target screen width is not covered.")
+            if check_h and H_covered < H_target - TOLERANCE:
+                raise ValueError("Target screen height is not covered.")
             
-        # 5. Check overlap range constraint
+        # 5. Overlap range constraint (always enforced — 5% to 45%)
         if not lock_p_x:
             if N_x > 1 and not (0.05 - TOLERANCE <= p_x <= 0.45 + TOLERANCE):
                 raise ValueError("Calculated horizontal overlap ratio is outside the 5% - 45% range.")
         if not lock_p_y:
             if N_y > 1 and not (0.05 - TOLERANCE <= p_y <= 0.45 + TOLERANCE):
                 raise ValueError("Calculated vertical overlap ratio is outside the 5% - 45% range.")
+
                 
         # 6. Calculate throw distance and lens ratios based on locks
         if lock_D and lock_L:
-            # Both locked: check if w matches D / L
-            if abs(w - D/L) > TOLERANCE:
-                raise ValueError("Locked D and L are incompatible with target screen coverage.")
+            pass  # w = D/L was set in step 1; nothing to update
         elif lock_D:
             L = D / w
         elif lock_L:
@@ -1072,8 +1094,10 @@ class MulPApp(tk.Tk):
         self.update_details_report()
 
     def update_covered_label(self, W_covered, H_covered):
-        text_template = TRANSLATIONS[self.current_lang.get()]['covered_size']
-        self.covered_lbl.config(text=f"{text_template}: {W_covered:.1f} x {H_covered:.1f} mm")
+        # Store for use in the details report section (label removed from left panel)
+        self.W_covered = W_covered
+        self.H_covered = H_covered
+
 
     def update_details_report(self):
         # Clear frames first
@@ -1102,10 +1126,10 @@ class MulPApp(tk.Tk):
         H_covered = h * (1 + (N_y - 1) * (1 - p_y))
         
         # 1. Screen Coverage Status
-        cov_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['coverage_status'] + ":", 
+        cov_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['coverage_status'] + ":",
                            bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w")
         cov_lbl.pack(fill="x", pady=(2, 0))
-        
+
         uncovered = W_covered < W_target - 0.01 or H_covered < H_target - 0.01
         if uncovered:
             cov_status_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['coverage_warn'],
@@ -1114,8 +1138,8 @@ class MulPApp(tk.Tk):
             cov_status_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['coverage_ok'],
                                       bg=CARD_BG, fg=ACCENT_GREEN, font=("Segoe UI", 10, "bold"), anchor="w")
         cov_status_lbl.pack(fill="x", pady=(0, 8))
-        
-        # Helper to get overlap status string & color
+
+        # Helper for overlap status
         def get_overlap_status(p, N):
             if N <= 1:
                 return TRANSLATIONS[self.current_lang.get()]['overlap_status_none'], SUBTEXT_COLOR
@@ -1128,59 +1152,80 @@ class MulPApp(tk.Tk):
                 return TRANSLATIONS[self.current_lang.get()]['overlap_status_wide'], ACCENT_PINK
 
         r, W_px, H_px = self.get_projector_specs()
-        
+
         # 2. Horizontal Overlap Status
         h_status_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['h_overlap_label'] + ":",
                                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w")
         h_status_lbl.pack(fill="x", pady=(2, 0))
-        
         h_status_str, h_color = get_overlap_status(p_x, N_x)
         h_details = f"{w * p_x:.1f} mm ({int(round(W_px * p_x))} px) / {p_x*100:.2f}%" if N_x > 1 else "-"
-        h_val_lbl = tk.Label(self.verif_frame, text=f"{h_details}  |  {h_status_str}",
-                             bg=CARD_BG, fg=h_color, font=self.value_font, anchor="w")
-        h_val_lbl.pack(fill="x", pady=(0, 8))
-        
+        tk.Label(self.verif_frame, text=f"{h_details}  |  {h_status_str}",
+                 bg=CARD_BG, fg=h_color, font=self.value_font, anchor="w").pack(fill="x", pady=(0, 8))
+
         # 3. Vertical Overlap Status
         v_status_lbl = tk.Label(self.verif_frame, text=TRANSLATIONS[self.current_lang.get()]['v_overlap_label'] + ":",
                                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w")
         v_status_lbl.pack(fill="x", pady=(2, 0))
-        
         v_status_str, v_color = get_overlap_status(p_y, N_y)
         v_details = f"{h * p_y:.1f} mm ({int(round(H_px * p_y))} px) / {p_y*100:.2f}%" if N_y > 1 else "-"
-        v_val_lbl = tk.Label(self.verif_frame, text=f"{v_details}  |  {v_status_str}",
-                             bg=CARD_BG, fg=v_color, font=self.value_font, anchor="w")
-        v_val_lbl.pack(fill="x", pady=(0, 8))
-        
-        # 4. Total Projection Pixels
+        tk.Label(self.verif_frame, text=f"{v_details}  |  {v_status_str}",
+                 bg=CARD_BG, fg=v_color, font=self.value_font, anchor="w").pack(fill="x", pady=(0, 8))
+
         lang = self.current_lang.get()
         t = TRANSLATIONS[lang]
-        px_title_lbl = tk.Label(self.verif_frame, text=t['total_pixels_title'] + ":",
-                                bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w")
-        px_title_lbl.pack(fill="x", pady=(2, 0))
-        
-        # Net: unique pixel grid (WxH)
-        net_px_x = int(round(W_px * (1 + (N_x - 1) * (1 - p_x))))
-        net_px_y = int(round(H_px * (1 + (N_y - 1) * (1 - p_y))))
-        net_px = net_px_x * net_px_y
-        # Gross: all projectors × full resolution (overlap counted multiple times)
+
+        # 4. Total Projection Pixels (全投射領域)
+        tk.Label(self.verif_frame, text=t['total_pixels_title'] + ":",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w").pack(fill="x", pady=(2, 0))
+
+        p_x_eff = getattr(self, 'p_x', 0.0)
+        p_y_eff = getattr(self, 'p_y', 0.0)
+        net_px_x = int(round(W_px * (1 + (N_x - 1) * (1 - p_x_eff))))
+        net_px_y = int(round(H_px * (1 + (N_y - 1) * (1 - p_y_eff))))
+        net_px   = net_px_x * net_px_y
         gross_px = N_x * N_y * W_px * H_px
-        
-        # Main: WxH resolution
-        net_main_lbl = tk.Label(self.verif_frame,
-                                text=f"  {net_px_x:,} x {net_px_y:,} px",
-                                bg=CARD_BG, fg=ACCENT_GREEN, font=("Segoe UI", 13, "bold"), anchor="w")
-        net_main_lbl.pack(fill="x", pady=(0, 1))
-        
-        # Sub: total pixel count as small note
+        W_cov = getattr(self, 'W_covered', W_covered)
+        H_cov = getattr(self, 'H_covered', H_covered)
+
+        row4 = tk.Frame(self.verif_frame, bg=CARD_BG)
+        row4.pack(fill="x", pady=(0, 1))
+        tk.Label(row4, text=f"  {net_px_x:,} x {net_px_y:,} px",
+                 bg=CARD_BG, fg=ACCENT_GREEN, font=("Segoe UI", 13, "bold"), anchor="w").pack(side="left")
+        tk.Label(row4, text=f"  /  {W_cov:.0f} x {H_cov:.0f} mm",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=("Segoe UI", 10), anchor="w").pack(side="left")
+
         def fmt_mp(n):
             return f"{n/1_000_000:.2f} MP  ({n:,} px)"
-        gross_note = tk.Label(self.verif_frame,
-                              text=f"  {t['total_pixels_gross']}: {fmt_mp(gross_px)}    {t['total_pixels_net']}: {fmt_mp(net_px)}",
-                              bg=CARD_BG, fg=SUBTEXT_COLOR, font=("Segoe UI", 8), anchor="w")
-        gross_note.pack(fill="x", pady=(0, 8))
-        
+        tk.Label(self.verif_frame,
+                 text=f"  {t['total_pixels_gross']}: {fmt_mp(gross_px)}    {t['total_pixels_net']}: {fmt_mp(net_px)}",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(0, 10))
 
-        # 5. Projector Coordinates Frame (Right Panel of details)
+        # 5. Effective Pixel Size (目標スクリーン内)
+        tk.Label(self.verif_frame, text=t['effective_px_title'] + ":",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=self.label_font, anchor="w").pack(fill="x", pady=(2, 0))
+
+        eff_W  = min(W_cov, W_target)
+        eff_H  = min(H_cov, H_target)
+        eff_px_x = int(round(net_px_x * eff_W / W_cov)) if W_cov > 0 else net_px_x
+        eff_px_y = int(round(net_px_y * eff_H / H_cov)) if H_cov > 0 else net_px_y
+
+        row5 = tk.Frame(self.verif_frame, bg=CARD_BG)
+        row5.pack(fill="x", pady=(0, 1))
+        tk.Label(row5, text=f"  {eff_px_x:,} x {eff_px_y:,} px",
+                 bg=CARD_BG, fg=ACCENT_BLUE, font=("Segoe UI", 13, "bold"), anchor="w").pack(side="left")
+        tk.Label(row5, text=f"  /  {eff_W:.0f} x {eff_H:.0f} mm",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=("Segoe UI", 10), anchor="w").pack(side="left")
+
+        ov_px_x  = int(round(W_px * p_x_eff)) if N_x > 1 else 0
+        ov_px_y  = int(round(H_px * p_y_eff)) if N_y > 1 else 0
+        h_ov_str = f"横 {ov_px_x:,} px" if N_x > 1 else "横 -"
+        v_ov_str = f"縦 {ov_px_y:,} px" if N_y > 1 else "縦 -"
+        tk.Label(self.verif_frame,
+                 text=f"  {t['effective_px_overlap']}: {h_ov_str} / {v_ov_str}",
+                 bg=CARD_BG, fg=SUBTEXT_COLOR, font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(0, 8))
+
+        # 6. Projector Coordinates Frame (Right Panel of details)
+
         coords_title = tk.Label(self.coords_frame, text=TRANSLATIONS[self.current_lang.get()]['proj_coords'],
                                 bg=ENTRY_BG, fg=TEXT_COLOR, font=self.section_font, pady=5)
         coords_title.pack(fill="x")

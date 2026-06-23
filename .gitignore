@@ -1,1 +1,4 @@
 # 固有
+
+# & .venv/Scripts/python.exe -m PyInstaller --collect-all customtkinter --noconsole --onefile --name "MulPv0.1" --icon="icon.ico" mulp_app.py
+# .venv/bin/python -m PyInstaller --collect-all customtkinter --windowed --onedir --name "MulPv0.1" --icon="icon.icns" main.py
